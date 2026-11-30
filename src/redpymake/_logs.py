@@ -97,7 +97,28 @@ class LogMatch:
     index: int = 0
     command_result: "CommandResult | None" = None
     session: "Session | None" = field(default=None, repr=False)
+    re_match: "re.Match[Any] | None" = field(default=None, repr=False, compare=False)
     _rx_end: int | None = field(default=None, repr=False)
+
+    def _require_re_match(self) -> "re.Match[Any]":
+        if self.re_match is None:
+            raise ValueError("LogMatch has no re_match; construct it via wait()")
+        return self.re_match
+
+    def group(self, *groups: str | int) -> Any:
+        """同 ``re.Match.group``：取命中模式的捕获组。"""
+        return self._require_re_match().group(*groups)
+
+    def groups(self, default: Any = None) -> tuple[Any, ...]:
+        """同 ``re.Match.groups``。"""
+        return self._require_re_match().groups(default)
+
+    def groupdict(self, default: Any = None) -> dict[str, Any]:
+        """同 ``re.Match.groupdict``。"""
+        return self._require_re_match().groupdict(default)
+
+    def __getitem__(self, group: str | int) -> Any:
+        return self._require_re_match()[group]
 
     def wait(
         self,
@@ -370,13 +391,13 @@ class LogBuffer:
                             continue
                         found = _match_text_patterns(patterns, rec.message)
                         if found is not None:
-                            pat, index, matched = found
-                            hit = (pat, index, matched, rec)
+                            pat, index, matched, rx = found
+                            hit = (pat, index, matched, rec, rx)
                             break
                     scan_from_seq = self._records[-1].sequence + 1 if self._records else 0
 
                 if hit is not None:
-                    pat, index, matched, rec = hit
+                    pat, index, matched, rec, rx = hit
                     elapsed = time.monotonic() - start
                     return LogMatch(
                         pattern=pat,
@@ -386,6 +407,7 @@ class LogBuffer:
                         index=index,
                         command_result=command_result,
                         session=session,
+                        re_match=rx,
                     )
 
                 if self._closed:
@@ -415,7 +437,7 @@ class LogBuffer:
         start_seq: int,
         allowed_streams: set[str] | None,
         skip_echo: bool = False,
-    ) -> tuple[Any, int, str, SessionLogRecord] | None:
+    ) -> tuple[Any, int, str, SessionLogRecord, re.Match[str]] | None:
         haystack, last = _haystack_and_last(
             self._records,
             start_seq=start_seq,
@@ -427,8 +449,8 @@ class LogBuffer:
         found = _earliest_text_match(patterns, haystack)
         if found is None:
             return None
-        pat, index, _matched, _pos = found
-        return pat, index, haystack, last
+        pat, index, _matched, _pos, rx = found
+        return pat, index, haystack, last, rx
 
 
 def _haystack_and_last(
@@ -498,69 +520,66 @@ def normalize_wait_patterns(pattern: Any) -> tuple[list[Any], bool]:
     return pats, kinds[0] == "bytes"
 
 
+def _literal_match(literal: Any, haystack: Any, pos: int) -> "re.Match[Any]":
+    """为已在 ``pos`` 处找到的字面量生成 ``re.Match``，使其也能 ``group(0)``。"""
+    rx = re.compile(re.escape(literal)).match(haystack, pos)
+    assert rx is not None
+    return rx
+
+
 def _match_text_patterns(
     patterns: Sequence[Any], text: str
-) -> tuple[Any, int, str] | None:
+) -> tuple[Any, int, str, re.Match[str]] | None:
     """逐条记录：列表顺序，先匹配者胜。"""
     for i, pat in enumerate(patterns):
         if isinstance(pat, str):
-            if pat in text:
-                return pat, i, text
+            pos = text.find(pat)
+            if pos >= 0:
+                return pat, i, text, _literal_match(pat, text, pos)
         else:
-            if pat.search(text) is not None:
-                return pat, i, text
+            rx = pat.search(text)
+            if rx is not None:
+                return pat, i, text, rx
     return None
 
 
 def _earliest_text_match(
     patterns: Sequence[Any], haystack: str
-) -> tuple[Any, int, str, int] | None:
+) -> tuple[Any, int, str, int, re.Match[str]] | None:
     """拼接 haystack：谁先出现谁赢，并列时列表下标更小者胜。"""
-    best: tuple[int, int, Any, str] | None = None
-    for i, pat in enumerate(patterns):
-        if isinstance(pat, str):
-            pos = haystack.find(pat)
-            if pos < 0:
-                continue
-            matched = pat
-        else:
-            m = pat.search(haystack)
-            if m is None:
-                continue
-            pos = m.start()
-            matched = m.group(0)
-        if best is None or pos < best[0] or (pos == best[0] and i < best[1]):
-            best = (pos, i, pat, matched)
-    if best is None:
-        return None
-    pos, i, pat, matched = best
-    return pat, i, matched, pos
+    return _earliest_match(patterns, haystack, literal_types=(str,))
 
 
 def _earliest_bytes_match(
     patterns: Sequence[Any], haystack: bytes
-) -> tuple[Any, int, bytes, int] | None:
+) -> tuple[Any, int, bytes, int, re.Match[bytes]] | None:
     """原始字节 haystack：谁先出现谁赢。"""
-    best: tuple[int, int, Any, bytes] | None = None
+    return _earliest_match(patterns, haystack, literal_types=(bytes, bytearray))
+
+
+def _earliest_match(
+    patterns: Sequence[Any], haystack: Any, *, literal_types: tuple[type, ...]
+) -> tuple[Any, int, Any, int, re.Match[Any]] | None:
+    best: tuple[int, int, Any, re.Match[Any]] | None = None
     for i, pat in enumerate(patterns):
-        if isinstance(pat, (bytes, bytearray)):
-            needle = bytes(pat)
+        if isinstance(pat, literal_types):
+            needle = bytes(pat) if isinstance(pat, bytearray) else pat
             pos = haystack.find(needle)
             if pos < 0:
                 continue
-            matched: bytes = needle
+            rx = _literal_match(needle, haystack, pos)
         else:
-            m = pat.search(haystack)
-            if m is None:
+            found = pat.search(haystack)
+            if found is None:
                 continue
-            pos = m.start()
-            matched = m.group(0)
+            rx = found
+            pos = rx.start()
         if best is None or pos < best[0] or (pos == best[0] and i < best[1]):
-            best = (pos, i, pat, matched)
+            best = (pos, i, pat, rx)
     if best is None:
         return None
-    pos, i, pat, matched = best
-    return pat, i, matched, pos
+    pos, i, pat, rx = best
+    return pat, i, rx.group(0), pos, rx
 
 
 # ------------------------------ tag ambient ------------------------------

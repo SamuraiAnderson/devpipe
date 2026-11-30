@@ -361,7 +361,7 @@ class SerialSession(Session):
                 _actual, haystack = self._rx._window_unlocked(start)
                 found = _earliest_bytes_match(patterns, haystack)
                 if found is not None:
-                    pat, index, matched, pos = found
+                    pat, index, matched, pos, rx = found
                     abs_end = _actual + pos + len(matched)
                     return LogMatch(
                         pattern=pat,
@@ -371,6 +371,7 @@ class SerialSession(Session):
                         index=index,
                         command_result=command_result,
                         session=self,
+                        re_match=rx,
                         _rx_end=abs_end,
                     )
                 if self._rx._closed or self.closed:

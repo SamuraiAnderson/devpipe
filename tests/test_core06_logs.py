@@ -45,6 +45,12 @@
     §CORE-06/wait/echo-line/no-echo    → test_serial_wait_without_echo_matches_result
     §CORE-06/wait/bytes/chain           → test_wait_bytes_chain_starts_after_match
     §CORE-06/wait/bytes/unsupported     → test_local_wait_bytes_unsupported
+    §CORE-06/wait/groups                → test_wait_regex_exposes_capture_groups
+    §CORE-06/wait/groups/literal        → test_wait_literal_has_only_group_zero
+    §CORE-06/wait/groups/or             → test_wait_or_list_groups_come_from_winner
+    §CORE-06/wait/groups/multiline      → test_wait_multiline_groups_span_records
+    §CORE-06/wait/groups/bytes          → test_wait_bytes_regex_exposes_capture_groups
+    §CORE-06/wait/groups/bytes-literal  → test_wait_bytes_literal_group_zero
     §CORE-06/secret-hygiene/env-keys    → test_env_values_not_recorded_in_logs
     §CORE-06/at-view/shares-buffer      → test_at_view_shares_log_buffer
     §CORE-06/closed/still-readable      → test_logs_readable_after_close
@@ -613,6 +619,78 @@ def test_wait_bytes_or_list(monkeypatch):
         m = sess.wait([b"\x06", b"\x15"], timeout=1)
         assert m.index == 1
         assert m.pattern == b"\x15"
+
+
+def test_wait_regex_exposes_capture_groups(local_session, python_probe):
+    """§CORE-06/wait/groups：正则命中后可用 ``group`` / ``groups`` / ``groupdict`` / ``[]`` 取捕获组。"""
+    m = local_session.run(*python_probe("print('pre SIZE=4096 post')")).wait(
+        re.compile(r"SIZE=(?P<n>\d+)"), timeout=5
+    )
+    assert m.group(0) == "SIZE=4096"
+    assert m.group(1) == "4096"
+    assert m.group("n") == "4096"
+    assert m[1] == "4096"
+    assert m.groups() == ("4096",)
+    assert m.groupdict() == {"n": "4096"}
+    assert m.re_match is not None
+    assert m.re_match.group(1) == "4096"
+    assert m.text == "pre SIZE=4096 post"
+
+
+def test_wait_literal_has_only_group_zero(local_session, python_probe):
+    """§CORE-06/wait/groups/literal：字面量模式只有第 0 组，取不存在的组抛 ``IndexError``。"""
+    m = local_session.run(*python_probe("print('pre READY post')")).wait("READY", timeout=5)
+    assert m.group() == "READY"
+    assert m.groups() == ()
+    with pytest.raises(IndexError):
+        m.group(1)
+
+
+def test_wait_or_list_groups_come_from_winner(local_session, python_probe):
+    """§CORE-06/wait/groups/or：OR 列表取命中那个模式的捕获组。"""
+    m = local_session.run(*python_probe("print('ERR code=7')")).wait(
+        [re.compile(r"OK=(\d+)"), re.compile(r"code=(\d+)")], timeout=5
+    )
+    assert m.index == 1
+    assert m.group(1) == "7"
+
+
+def test_wait_multiline_groups_span_records(local_session, python_probe):
+    """§CORE-06/wait/groups/multiline：``multiline=True`` 的捕获组可跨记录。"""
+    m = local_session.run(*python_probe("print('foo=1'); print('bar=2')")).wait(
+        re.compile(r"foo=(\d+)\nbar=(\d+)"), timeout=5, multiline=True
+    )
+    assert m.groups() == ("1", "2")
+    assert m.group(0) == "foo=1\nbar=2"
+
+
+def test_wait_bytes_regex_exposes_capture_groups(monkeypatch):
+    """§CORE-06/wait/groups/bytes：串口字节正则的捕获组为 ``bytes``。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+
+        def _feed():
+            time.sleep(0.05)
+            port.feed(b"SIZE=4096\r\n")
+
+        threading.Thread(target=_feed, daemon=True).start()
+        m = sess.wait(re.compile(rb"SIZE=(\d+)"), timeout=1)
+        assert m.group(1) == b"4096"
+        assert int(m.group(1)) == 4096
+        assert m.text == b"SIZE=4096"
+
+
+def test_wait_bytes_literal_group_zero(monkeypatch):
+    """§CORE-06/wait/groups/bytes-literal：字节字面量模式也有第 0 组。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+
+        def _feed():
+            time.sleep(0.05)
+            port.feed(b"\x01\xaa\x55")
+
+        threading.Thread(target=_feed, daemon=True).start()
+        m = sess.wait(b"\xaa\x55", timeout=1)
+        assert m.group(0) == b"\xaa\x55"
+        assert m.groups() == ()
 
 
 def test_local_wait_bytes_unsupported(local_session):

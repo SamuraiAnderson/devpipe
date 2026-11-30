@@ -152,6 +152,8 @@
 
 ## 变更记录
 
+- 2026-11-30：`LogMatch` 新增 `re_match` 与 `group()` / `groups()` / `groupdict()` / `m[n]`，可直接取 `wait()` 的捕获组；字面量模式只有第 0 组。
+
 - 2026-11-30：串口新增可选结束标记模式 `with_completion("posix")` / `run(completion=...)`（默认关闭，等到设备命令结束并带回 `$?`）与 `probe_posix()`；AGENTS / README / cheatsheet 写明默认 `run()` 写出即返回。
 
 - 2026-10-10：修复 POSIX shell/cwd/env 组合、WSL 启动器诊断与 CLI GBK 显示；新增只读 TFTP extra、串口下载示例及 WSL 后台存活复现文档。

@@ -835,6 +835,17 @@ match.record          # 字节等待时为 None
 match.text            # 文本为 str；字节命中为匹配到的 bytes 子串
 match.elapsed
 match.command_result  # 由 CommandResult.wait() 触发时有值
+match.re_match        # 命中模式对应的 re.Match
+match.group(1)        # 捕获组；同 re.Match.group，也可写 match[1]
+match.groups()
+match.groupdict()
+```
+
+捕获组：`group()` / `groups()` / `groupdict()` / `match[n]` 直接委托给 `match.re_match`，语义与 `re.Match` 一致（不存在的组抛 `IndexError`）。OR 列表时取命中那个模式的组。字面量 `str` / `bytes` 模式按 `re.escape` 后的正则生成 `re_match`，只有第 0 组。`group(0)` 总是实际匹配到的子串；注意文本单行等待的 `match.text` 是整条记录，`multiline=True` 时是整个 haystack。`re_match` 的位置相对被搜索的文本（单条 `record.message`、multiline haystack、或字节等待的 RX 扫描窗口）。
+
+```python
+m = uart.wait(re.compile(rb"SIZE=(\d+)"))
+size = int(m.group(1))
 ```
 
 超时抛出 `LogWaitTimeoutError`，包含 `pattern`、`timeout`、`records`、`output`、`command_result`；字节等待另带可选 `data`（扫描窗口）。

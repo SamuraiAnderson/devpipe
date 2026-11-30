@@ -354,7 +354,18 @@ wire format.
 
 `LogMatch`: `pattern`, `record` (`None` for byte matches), `text` (`str` or
 matched `bytes`), `elapsed`, `index` (OR position, `0` otherwise),
-`command_result`. `.wait(...)` continues from just after this hit.
+`command_result`, `re_match` (`re.Match` of the winning pattern).
+`.wait(...)` continues from just after this hit.
+
+Capture groups delegate to `re_match`: `group(...)`, `groups()`,
+`groupdict()`, `m[1]`. Literal patterns only have group 0. `group(0)` is the
+matched substring, while `text` is the whole record (or the joined haystack
+with `multiline=True`).
+
+```python
+m = uart.wait(re.compile(rb"SIZE=(\d+)"))
+size = int(m.group(1))   # bytes pattern → bytes groups
+```
 
 ### `ScriptCard` (frozen)
 
