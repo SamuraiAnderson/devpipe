@@ -63,6 +63,22 @@ class LazyHome:
 LAZY_HOME = LazyHome()
 
 
+class _InheritCompletion:
+    """``run(completion=...)`` 未传时的哨兵：沿用视图上的结束标记设置。"""
+
+    def __repr__(self) -> str:
+        return "<inherit>"
+
+
+_INHERIT_COMPLETION = _InheritCompletion()
+_COMPLETION_MODES = ("posix",)
+
+
+def _check_completion_mode(mode: object) -> None:
+    if mode is not None and mode not in _COMPLETION_MODES:
+        raise ValueError(f"unknown completion mode {mode!r}; expected 'posix' or None")
+
+
 class Session(ABC):
     """所有平台会话的抽象基类。
 
@@ -110,6 +126,8 @@ class Session(ABC):
         # None：wait() 从调用当下的缓冲末尾开始。run() 会把它拨到该命令开始前。
         # 串口在子类里设为 0，以便第一次 wait 看到开机日志。
         self._wait_origin_seq: int | None = None
+        # 串口结束标记模式；视图继承父视图的设置。
+        self._completion: str | None = parent._completion if parent is not None else None
         if default_cwd is not None:
             self.default_cwd = default_cwd
 
@@ -309,6 +327,25 @@ class Session(ABC):
         new_cwd = resolve_against(self, path, cwd=self.default_cwd)
         return _SessionView(self.root, self, new_cwd)
 
+    def with_completion(self, mode: str | None) -> "Session":
+        """返回启用 / 关闭串口结束标记模式的新视图；不修改当前会话（CORE-01）。"""
+        self._check_alive()
+        _check_completion_mode(mode)
+        if self.root.kind != "serial":
+            raise UnsupportedOperationError("completion markers are only supported on serial sessions")
+        view = _SessionView(self.root, self, self.default_cwd)
+        view._completion = mode
+        return view
+
+    def probe_posix(self, *, timeout: float = 3, newline: str | None = None) -> bool:
+        """写出一行探测命令，判断串口另一端此刻是否是 POSIX shell（CORE-01）。"""
+        self._check_alive()
+        if self.root.kind != "serial":
+            raise UnsupportedOperationError("probe_posix() is only supported on serial sessions")
+        from ._serial import _probe_posix
+
+        return _probe_posix(self, timeout=timeout, newline=newline)
+
     # ------------------------------------------------------------------
     # 路径工厂
     # ------------------------------------------------------------------
@@ -332,6 +369,7 @@ class Session(ABC):
         check: bool = True,
         encoding: str = "utf-8",
         log_command: bool = True,
+        completion: "str | None | _InheritCompletion" = _INHERIT_COMPLETION,
     ) -> CommandResult:
         """执行一条命令。语义详见 ``doc/core-lib-requirements.md`` § CORE-02。"""
 
@@ -362,6 +400,20 @@ class Session(ABC):
                         f"run() positional args must be str; args[{i}] is {type(a).__name__}"
                     )
 
+        mode: str | None
+        if isinstance(completion, _InheritCompletion):
+            mode = None if isinstance(command, bytes) else self._completion
+        else:
+            _check_completion_mode(completion)
+            mode = completion
+            if mode is not None:
+                if self.root.kind != "serial":
+                    raise UnsupportedOperationError(
+                        "completion markers are only supported on serial sessions"
+                    )
+                if isinstance(command, bytes):
+                    raise TypeError("bytes command is incompatible with completion markers")
+
         effective_cwd = cwd or self.default_cwd
         op_id = _new_operation_id("cmd")
         # run 前保存日志游标 / RX 偏移，确保后续 wait() 不漏这次命令的输出
@@ -384,20 +436,32 @@ class Session(ABC):
                     "cwd": effective_cwd,
                     "env": (list(env.keys()) if env else None),
                     "timeout": timeout,
+                    "completion": mode,
                 },
             )
 
         started = time.monotonic()
         try:
-            returncode, stdout, stderr = self._execute_command(
-                argv,
-                shell=shell,
-                cwd=effective_cwd,
-                env=env,
-                timeout=timeout,
-                encoding=encoding,
-                operation_id=op_id,
-            )
+            if mode is not None:
+                returncode, stdout, stderr = self.root._execute_with_completion(
+                    argv,
+                    shell=shell,
+                    cwd=effective_cwd,
+                    env=env,
+                    timeout=timeout,
+                    encoding=encoding,
+                    operation_id=op_id,
+                )
+            else:
+                returncode, stdout, stderr = self._execute_command(
+                    argv,
+                    shell=shell,
+                    cwd=effective_cwd,
+                    env=env,
+                    timeout=timeout,
+                    encoding=encoding,
+                    operation_id=op_id,
+                )
         except CommandTimeoutError:
             elapsed = time.monotonic() - started
             self._log_buffer.append(
@@ -654,6 +718,22 @@ class Session(ABC):
         encoding: str,
         operation_id: str,
     ) -> tuple[int, str, str]: ...
+
+    def _execute_with_completion(
+        self,
+        argv: Sequence[str | bytes],
+        *,
+        shell: bool,
+        cwd: str | None,
+        env: Mapping[str, str] | None,
+        timeout: float | None,
+        encoding: str,
+        operation_id: str,
+    ) -> tuple[int, str, str]:
+        """结束标记模式；只有串口会话覆写。"""
+        raise UnsupportedOperationError(
+            "completion markers are only supported on serial sessions"
+        )
 
     @abstractmethod
     def _resource_exists(self, path: str) -> bool: ...

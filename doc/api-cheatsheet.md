@@ -70,6 +70,7 @@ session.run(
     check: bool = True,
     encoding: str = "utf-8",
     log_command: bool = True,
+    completion: str | None = <view setting>,   # serial only, see below
 ) -> CommandResult
 ```
 
@@ -77,6 +78,38 @@ Working-directory precedence: `run(cwd=...)` > `at()` > session default.
 `shell=True` takes exactly one command string and rejects extra positional args
 (`TypeError`). `bytes` is serial-only: written verbatim, no `newline` appended,
 no `*args`, no `shell=True`.
+
+### Serial: `run()` returns after the write
+
+By default a serial `run(str)` returns once the bytes are written: `rc` is
+always `0`, and the command may still be running on the device. Either wait for
+its output yourself (`uart.run(cmd).wait(pattern, timeout=...)`), or opt in to
+completion markers once the device is at a POSIX shell:
+
+```python
+session.with_completion(mode: str | None) -> Session   # "posix" or None; serial only
+session.probe_posix(*, timeout: float = 3, newline: str | None = None) -> bool
+session.run(..., completion: str | None = <view setting>)
+```
+
+`with_completion("posix")` returns a view (like `at()`, the original is
+unchanged) whose text `run()` writes the command, then a separate line
+`echo __RPM_DONE_<id>_$?__`, and blocks until that marker arrives. `rc` is the
+device's `$?` (`check=True` applies), `stdout` is the serial text between the
+echo and the marker (best effort: unrelated logs can still appear), and
+`timeout` covers write + wait (`None` = no limit; expiry raises
+`CommandTimeoutError` and the command may still be running). The marker line
+uses the constructor `newline`, else the command's trailing `\r` / `\n`;
+neither → `ValueError` before anything is written. `run(bytes)` ignores the
+view setting; `run(bytes, completion="posix")` → `TypeError`. Use
+`completion=None` for writes that never finish: `reboot`, login input,
+programs that read stdin, U-Boot. Non-serial sessions raise
+`UnsupportedOperationError` for `with_completion()`, `probe_posix()`, and
+`completion="posix"`; an unknown mode raises `ValueError`.
+
+`probe_posix()` writes `false; echo __RPM_PROBE_<id>_$?_$((6*7))__` and returns
+`True` only when `..._1_42__` comes back. It never runs automatically: the probe
+writes bytes to the device, and the answer only describes that moment.
 
 On POSIX endpoints (SSH / WSL / ADB, including chained sessions), `cwd` and
 `env` apply to the **whole script**. A failed `cd` prevents every command from

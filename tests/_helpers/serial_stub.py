@@ -10,6 +10,8 @@ from contextlib import contextmanager
 
 import redpymake as rpm
 
+from .fake_shell import FakeShell
+
 
 class StubSerialPort:
     """模拟 ``serial.Serial``：``read`` 在无数据时短阻塞，避免读线程空转。"""
@@ -17,9 +19,15 @@ class StubSerialPort:
     def __init__(self, *args, **kwargs) -> None:
         self.written = bytearray()
         self.echo = False
+        self.shell: FakeShell | None = None
         self._pending = bytearray()
         self._closed = False
         self._cv = threading.Condition()
+
+    def attach_shell(self) -> FakeShell:
+        """Put a fake POSIX shell behind the port: writes go to it, its output feeds RX."""
+        self.shell = FakeShell(self.feed)
+        return self.shell
 
     def write(self, data: bytes) -> int:
         payload = bytes(data)
@@ -28,6 +36,8 @@ class StubSerialPort:
             if self.echo:
                 self._pending.extend(payload)
                 self._cv.notify_all()
+        if self.shell is not None:
+            self.shell.feed(payload)
         return len(payload)
 
     def flush(self) -> None:
@@ -59,6 +69,8 @@ class StubSerialPort:
             self._cv.notify_all()
 
     def close(self) -> None:
+        if self.shell is not None:
+            self.shell.close()
         with self._cv:
             self._closed = True
             self._cv.notify_all()

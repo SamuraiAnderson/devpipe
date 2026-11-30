@@ -10,7 +10,9 @@ Five counter-intuitive semantics: `run()` defaults to `check=True` and raises on
 non-zero exit; `at()` returns a new view instead of mutating the session;
 `shell=False` passes arguments literally without expanding `~`, `$VAR` or globs;
 `wait()` only scans forward from the call site unless you use `run(...).wait(...)`;
-serial `run()` appends no line terminator.
+serial `run()` returns as soon as the bytes are written (opt in to
+`with_completion("posix")` to wait for the device command and get its exit code)
+and appends no line terminator.
 
 ## Docs
 

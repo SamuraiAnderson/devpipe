@@ -25,6 +25,8 @@
     §CORE-02/result/rc              → test_command_result_rc_aliases_returncode
     §CORE-02/result/raise_for_status → test_raise_for_status_matches_check_true
     §CORE-02/result/duration        → test_command_result_duration_positive
+    §CORE-02/run/completion         → test_run_completion_posix_rejected_on_non_serial
+    §CORE-02/run/completion         → test_with_completion_and_probe_rejected_on_non_serial
 """
 
 from __future__ import annotations
@@ -330,3 +332,23 @@ def test_command_result_duration_positive(local_session, python_probe):
     res = local_session.run(*python_probe("import time; time.sleep(0.05)"))
     assert res.duration >= 0.0
     assert res.duration >= 0.04  # 大致下限（避免测量误差）
+
+
+# ------------------------------------------------------------ completion（仅串口）
+
+
+def test_run_completion_posix_rejected_on_non_serial(local_session, python_probe):
+    """§CORE-02/run/completion：非串口会话传 completion='posix' 抛 UnsupportedOperationError；None 是空操作。"""
+    with pytest.raises(rpm.UnsupportedOperationError):
+        local_session.run(*python_probe("print('x')"), completion="posix")
+    assert local_session.run(*python_probe("print('ok')"), completion=None).ok
+    with pytest.raises(ValueError):
+        local_session.run(*python_probe("print('x')"), completion="bash")
+
+
+def test_with_completion_and_probe_rejected_on_non_serial(local_session):
+    """§CORE-02/run/completion：with_completion() / probe_posix() 只属于串口会话。"""
+    with pytest.raises(rpm.UnsupportedOperationError):
+        local_session.with_completion("posix")
+    with pytest.raises(rpm.UnsupportedOperationError):
+        local_session.probe_posix(newline="\n")

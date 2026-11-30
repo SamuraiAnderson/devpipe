@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import base64
+import inspect
 import re
 import threading
 import types
 import sys
 from dataclasses import dataclass
+
+from . import fake_shell
 
 
 @dataclass
@@ -144,7 +147,7 @@ def install_host(monkeypatch, platform="posix"):
     return server
 
 
-_SERIAL_STUB = r'''
+_SERIAL_STUB = inspect.getsource(fake_shell) + r'''
 import sys, types, threading, time
 class Port:
     def __init__(self, port, **kw):
@@ -153,6 +156,10 @@ class Port:
         self.cv = threading.Condition()
         self.buf = bytearray()
         self.closed = False
+        self.shell = FakeShell(self._emit) if port == 'posix-shell' else None
+    def _emit(self, data):
+        with self.cv:
+            self.buf.extend(data); self.cv.notify_all()
     def read(self, n):
         if self.name == 'fail-read':
             time.sleep(.1)
@@ -166,6 +173,9 @@ class Port:
         return len(self.buf)
     def write(self, data):
         part = bytes(data[:7])
+        if self.shell is not None:
+            self.shell.feed(part)
+            return len(part)
         with self.cv:
             self.buf.extend(part); self.cv.notify_all()
         return len(part)

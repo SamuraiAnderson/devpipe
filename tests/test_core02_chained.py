@@ -72,3 +72,14 @@ def test_chained_shell_env_is_set_before_expansion(monkeypatch, kind, platform):
             assert command.index("export RPM_VALUE=") < command.index("echo $RPM_VALUE")
         wire.handler = check
         device.at("/endpoint").run("echo $RPM_VALUE", shell=True, env={"RPM_VALUE": "a b"})
+
+
+def test_remote_uart_completion_reports_device_exit_code(monkeypatch):
+    """§CORE-02/chain + §CORE-01/serial/completion：SSH 远端串口同样等到设备命令结束并带回退出码。"""
+    server = install_host(monkeypatch)
+    server.bridge = True
+    with rpm.ssh("lab").serial("posix-shell", python_path="python3", newline="\r") as uart:
+        assert uart.probe_posix(timeout=5) is True
+        shell = uart.with_completion("posix")
+        assert shell.run("echo hello", timeout=5).stdout == "hello"
+        assert shell.run("(exit 4)", check=False, timeout=5).rc == 4

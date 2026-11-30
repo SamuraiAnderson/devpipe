@@ -227,7 +227,7 @@ rpm.wsl(distribution=None, user=None)
 - **文本日志与空闲冲刷**：读侧按 `\n` 或单独的 `\r` 切行再解码入日志（`\r\n` 仍是一行）；当串口持续空闲（如无换行符的提示符 `login: `）时，经空闲窗口自动冲刷进日志缓冲，支持 `wait("login: ")` 匹配无终止符提示符。
 - **原始 RX 与流式消费游标**：容量 1 MiB 的环形字节缓冲（不按行切）。会话内部维护流式消费游标，初始从会话起点（0）开始，独立 `wait()` 不漏开机初期到达的日志与原始字节，并在匹配后单调推进。
 - **文本日志里的 `\r`**：除 `\n` 外，单独的 `\r`（TFTP / 进度条用回车覆写当前行）也另起一条记录，避免 `\r` 开头的进度粘在上一条里。`\r\n` 仍算一行。空的纯 `\r` 片段不产生空记录。原始字节 `wait(b"...")` 不按行切。
-- **日志里哪一段是某条命令的回复，由调用方判断。** 串口上常有无关日志持续流入，库看不到提示符含义，也不能把「提示符之前的文本」定义成命令结果。调用方用 `run()` 写出、用 `wait(pattern)` 等待自己认得出的那一行。行结束符写在命令里，或通过构造参数 `newline` 追加。可抄的等待写法在 `examples/serial_session/shell_wait.py`，其中的模式不是库行为。
+- **日志里哪一段是某条命令的回复，由调用方判断。** 串口上常有无关日志持续流入，库看不到提示符含义，也不能把「提示符之前的文本」定义成命令结果。默认的 `run()` 写出即返回，不等待设备执行命令；调用方用 `run()` 写出、用 `wait(pattern)` 等待自己认得出的那一行，或在确认是 POSIX shell 后开启下文的结束标记模式。行结束符写在命令里，或通过构造参数 `newline` 追加。可抄的等待写法在 `examples/serial_session/shell_wait.py`，其中的模式不是库行为。
 - **整行回显**：`run(str)` 记下写出的命令文本（去掉末尾连续的 `\r` / `\n`）。此后第一条串口日志，去掉行尾空白后以这段文本结尾（行首可以是提示符），文本 `wait()` 默认整行跳过。规则见 CORE-06。
 
 ```python
@@ -235,6 +235,38 @@ cursor = uart.logs.cursor()
 uart.run("uname -a\n")
 uart.wait(prompt, since=cursor, timeout=10)  # prompt 按这块设备自己写
 ```
+
+#### 结束标记模式：`with_completion("posix")`（默认关闭）
+
+默认的串口 `run(str)` 写出即返回：`returncode` 恒为 `0`，既不表示设备上的命令已经结束，也不表示成功。调用方确认串口另一端**此刻**是 POSIX shell（BusyBox ash/hush、bash、dash、mksh 等）之后，可以显式开启结束标记模式，让 `run()` 等到设备命令结束并带回真实退出码：
+
+```python
+uart.run("root\r").wait("#", timeout=10)        # 登录阶段：默认只写出
+shell = uart.with_completion("posix")           # 新视图；uart 本身不变
+shell.run("for i in 1 2 3; do sleep 1; done\r", timeout=10)  # 阻塞到命令结束
+rc = shell.run("test -f /tmp/x\r", check=False).rc            # 设备 shell 的 $?
+shell.run("reboot\r", completion=None)          # 不会结束的写入，按次关闭
+```
+
+- **开启方式**：`with_completion(mode)` 返回共享连接与日志的新视图（同 `at()`：不修改原会话），`mode` 为 `"posix"` 或 `None`；视图上的文本 `run()` 默认使用该模式，从它派生的 `at()` / `with_completion()` 视图继承。`run(..., completion=...)` 按次覆盖，不传则沿用视图设置。未知 `mode` 抛 `ValueError`；非串口会话调用 `with_completion()`，或 `run(completion="posix")`，抛 `UnsupportedOperationError`。
+- **`bytes` 不受影响**：`run(bytes)` 忽略视图设置，始终原样写出；显式 `run(bytes, completion="posix")` 抛 `TypeError`。
+- **写出**：先写出命令本身（文本与行结束符同默认模式），再写出独立的一行 `echo __RPM_DONE_<id>_$?__`，`<id>` 每次随机。标记用独立一行而不是 `;` 拼接：命令以 `&` 结尾、带 `#` 注释或有语法错误时，标记行仍会执行并报告 `$?`。标记行的行结束符取构造参数 `newline`；`newline` 为空时取命令末尾连续的 `\r` / `\n`；两者都没有时抛 `ValueError`，不写出任何字节。回显跳过规则只登记命令本身。
+- **结束判定**：从写出前的日志游标起，在串口文本日志中搜索 `__RPM_DONE_<id>_(\d+)__`。回显里是字面的 `$?`，不会命中。命中后 `returncode` 取该数字，`check=True` 时非零抛 `CommandError`；之后独立 `wait()` 的默认起点推进到标记行之后。
+- **stdout**：写出前游标到标记行之间的串口文本日志，去掉命令回显行和以标记命令原文结尾的行（终端可能在命令运行期间提前回显预输入，行编辑器取用时还可能再回显一次）。串口上的无关日志和提示符碎片仍可能混入，它是便利值，不是协议保证。
+- **超时**：`timeout` 覆盖写出和等待标记，共用同一 monotonic deadline；`None` 表示不设上限。超时抛 `CommandTimeoutError`，`stdout` 为已收到的部分，消息注明设备上的命令可能仍在运行。库不发送 Ctrl-C，不重发命令。
+- **不适用**：`reboot`、登录名/密码输入、`cat` 等读取标准输入的程序、U-Boot 等非 POSIX 命令行。读取标准输入的程序会把标记行当作输入吃掉，结果只会是超时。这些写入用 `completion=None`。
+- `command_start` 日志的 `fields` 增加 `completion`（`"posix"` 或 `None`）。
+
+#### POSIX shell 探测：`probe_posix()`
+
+```python
+if uart.probe_posix(timeout=3):
+    shell = uart.with_completion("posix")
+```
+
+- 签名 `probe_posix(*, timeout: float = 3, newline: str | None = None) -> bool`。以 `run(bytes)` 写出 `false; echo __RPM_PROBE_<id>_$?_$((6*7))__` 加行结束符：参数 `newline` 优先，否则用构造参数 `newline`；都为空抛 `ValueError`，不写出任何字节。
+- 在本次写出之后的串口文本日志里看到 `__RPM_PROBE_<id>_1_42__` 返回 `True`；看到同一 `<id>` 但取值不同（`$?` 或算术展开不符合 POSIX），或超时仍未看到，返回 `False`。连接故障等其他异常照常抛出。
+- 结果只代表调用那一刻。库不在构造或 `run()` 时自动探测：探测会向设备写入字节，bootloader 倒计时或 AT 指令接口上可能有副作用。非串口会话抛 `UnsupportedOperationError`。
 
 ### WSL 说明（"构造时立即连接"的显式例外）
 
@@ -321,6 +353,7 @@ def run(
     check: bool = True,
     encoding: str = "utf-8",
     log_command: bool = True,
+    completion: str | None = <视图设置>,  # 仅串口，见 CORE-01 串口说明
 ) -> CommandResult:
     ...
 ```
@@ -336,6 +369,7 @@ def run(
 - `env` 覆盖 `PATH` 不应妨碍命令解释器本身启动；解释器先按会话原始环境定位，再在脚本解析前应用覆盖。即使新 `PATH` 不包含 `sh`，shell 内建命令仍可执行。
 - **background**：`run()` 等待所调用命令的退出和输出收集，不托管后台进程。`shell=True` 时返回码属于 shell；`cmd &` 的零返回码不表示后台任务就绪或成功完成，需要调用方明确 `wait` 或检查就绪信号。WSL launcher 退出后的存活取决于 WSL 版本和运行环境，`nohup`、`setsid`、固定 `sleep` 均不是库提供的存活保证。
 - `command` 为 `bytes` 时仅串口允许：原样写入、不追加 `newline`；带 `*args` 或 `shell=True` 抛 `TypeError`。其他会话抛 `TypeError`。
+- **completion**（仅串口）：不传时沿用视图设置（`with_completion()`，默认关闭）。`"posix"` 让串口 `run()` 等到设备命令结束并带回退出码，规则见 CORE-01「结束标记模式」。`None` 在任何会话上都是空操作；非串口传 `"posix"` 抛 `UnsupportedOperationError`；未知取值抛 `ValueError`。
 - 底层不得使用简单的 `" ".join(args)`，必须做平台正确的参数传递或转义。
 - 输出默认统一为 `str`。
 - **encoding**：`encoding` 指定子进程 stdout/stderr 的字节编码（默认 UTF-8），与调用方终端编码无关。异常字段和 `SessionLogs` 保存相同的 Unicode 文本，不按控制台代码页重编码。WSL 默认 UTF-8 调用及内部文件操作在启动器进程的环境中设置 `WSL_UTF8=1`（含 SSH → WSL），不修改全局环境；此启动器选项要求 WSL 0.64+。显式非 UTF-8 编码仍用于命令输出，调用方须按实际字节编码选择。

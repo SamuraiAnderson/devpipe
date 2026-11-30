@@ -72,7 +72,8 @@ Windows 后端使用 Windows PowerShell 与 .NET，需要允许执行命令和 `
 远端无需安装 RedPyMake。串口桥接源码从标准输入发送，关闭或客户端租约到期后释放端口；
 文件传输使用远端登录用户的临时目录并在完成后清理，清理失败会报错。
 UART 不分配 PTY，保留字节及顺序；读取块边界、字节间隔和电气信号不属于透传保证。
-UART `run()` 成功表示驱动接受写入，设备是否执行成功仍需 `wait()` 确认。
+UART `run()` 写出后立即返回，不等设备执行完；`rc` 恒为 0，不代表命令成功。
+要等命令结束，用 `run().wait(...)` 等它的输出，或在 POSIX shell 里用 `with_completion("posix")`（见下文「容易踩的坑」）。
 不会在断线后自动重连并重发命令。
 
 一条独占链关闭终点就会关闭 SSH。多个设备共享宿主时使用外层作用域：
@@ -210,6 +211,7 @@ redpymake cp @board:/tmp/app.bin @backup:/tmp/app.bin # 目标之间复制
 - `at()` 返回**新的视图**并共享同一连接与日志，不修改原会话；只想覆盖一次用 `run(cwd=...)`。
 - `session.wait(pattern)` 默认从"下一条"开始扫，匹配不到调用之前的历史；覆盖命令执行期间的输出用 `run(...).wait(pattern)`。顺序再用 `.wait()` 链；OR 用 `wait(["A", "B"])`。
 - 串口 `run("reboot")` 默认**不**追加 `\r\n`；需要行结束符请写 `run("reboot\r")`。二进制用 `run(bytes)` / `wait(bytes)`。
+- 串口 `run()` 默认**写出即返回**，不等设备上的命令跑完，`rc` 恒为 0。等输出用 `run(cmd).wait(pattern, timeout=...)`，`timeout` 要大于命令耗时（默认 30 秒）。设备在 POSIX shell（BusyBox、bash 等）里时，可以用 `shell = uart.with_completion("posix")`，此后 `shell.run()` 会等到命令结束并返回设备的真实 `$?`；不确定时先 `uart.probe_posix()`。`reboot`、登录输入等不会结束的写入用 `run(..., completion=None)`。示例见 [`shell_completion.py`](examples/serial_session/shell_completion.py)。
 - 会话关闭后仍可读取已收集的日志，但会拒绝新的 `run` / `push` / `wait`。
 - `rpm.wsl()` 只校验 `wsl.exe` 存在，发行版没装会延迟到首次 `run()` 时以 `CommandError` 报出来。
 - POSIX 会话的 `run(..., shell=True, cwd=..., env=...)` 对整段脚本设置目录和环境；目录切换失败时，`;` / `||` / `&` 后的命令也不会执行。

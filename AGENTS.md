@@ -35,9 +35,16 @@ correctly, and is wrong.
    `wait(["A", "B"])` — `wait("A", "B")`'s second positional is `timeout`.
    Chain `.wait().wait()` for ordered matches.
 
-5. **Serial `run()` appends no line terminator.** Write `uart.run("reboot\r")`
-   or construct with `rpm.serial(port, newline="\r")`. `bytes` is serial-only;
-   elsewhere → `TypeError`.
+5. **Serial `run()` returns as soon as the bytes are written, and appends no
+   line terminator.** Its `rc` is always `0` and says nothing about the device:
+   the command may still be running. Wait for its output with
+   `uart.run(cmd).wait(pattern, timeout=...)` (the timeout must cover the
+   command's runtime), or, once the device is at a POSIX shell, use
+   `shell = uart.with_completion("posix")`: `shell.run()` then blocks until the
+   device command finishes and returns its real `$?`. Use `uart.probe_posix()`
+   to check first, and `run(..., completion=None)` for `reboot` or login input.
+   Write `uart.run("reboot\r")` or construct with `rpm.serial(port, newline="\r")`.
+   `bytes` is serial-only; elsewhere → `TypeError`.
 
 ## Error handling
 
