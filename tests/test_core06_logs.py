@@ -31,6 +31,18 @@
     §CORE-06/wait/bytes/regex           → test_wait_bytes_regex
     §CORE-06/wait/bytes/newline         → test_wait_bytes_does_not_split_on_lf
     §CORE-06/wait/bytes/run-no-race     → test_run_wait_bytes_no_race
+    §CORE-06/wait/echo-line            → test_serial_run_wait_skips_full_echo_line
+    §CORE-06/wait/echo-line/session    → test_serial_session_wait_skips_full_echo_line
+    §CORE-06/wait/echo-line/prompt     → test_serial_wait_skips_prompt_prefixed_echo_line
+    §CORE-06/wait/echo-line/newline    → test_serial_wait_skips_echo_when_newline_appended
+    §CORE-06/wait/echo-line/opt-out    → test_serial_wait_skip_echo_false_matches_echo_line
+    §CORE-06/wait/echo-line/not-suffix → test_serial_wait_keeps_line_that_continues_past_command
+    §CORE-06/wait/echo-line/leading    → test_serial_wait_skips_echo_after_unrelated_line
+    §CORE-06/wait/echo-line/only-first → test_serial_wait_skips_only_the_first_echo_line
+    §CORE-06/wait/echo-line/partial    → test_serial_wait_partial_echo_line_still_matches
+    §CORE-06/wait/echo-line/spliced    → test_serial_wait_spliced_echo_line_still_matches
+    §CORE-06/wait/echo-line/multiline  → test_serial_multiline_wait_omits_echo_line
+    §CORE-06/wait/echo-line/no-echo    → test_serial_wait_without_echo_matches_result
     §CORE-06/wait/bytes/chain           → test_wait_bytes_chain_starts_after_match
     §CORE-06/wait/bytes/unsupported     → test_local_wait_bytes_unsupported
     §CORE-06/secret-hygiene/env-keys    → test_env_values_not_recorded_in_logs
@@ -443,6 +455,137 @@ def test_run_wait_bytes_no_race(monkeypatch):
         m = sess.run(b"\x01\x02").wait(b"\x01\x02", timeout=1)
         assert m.text == b"\x01\x02"
         assert m.command_result is not None
+
+
+_ECHO_CMD = "echo MARK=1\r"
+_ECHO_LINE = "echo MARK=1"
+
+
+def test_serial_run_wait_skips_full_echo_line(monkeypatch):
+    """§CORE-06/wait/echo-line：``run().wait`` 跳过以命令原文结尾的整行，命中后面的结果。
+
+    日志仍保留回显行。设备先回显::
+
+        echo MARK=1
+        MARK=1
+    """
+    with open_stub_serial(monkeypatch) as (sess, port):
+        port.echo = True
+        result = sess.run(_ECHO_CMD)
+        port.feed(b"MARK=1\r\n")
+        match = result.wait("MARK=", timeout=1)
+        assert match.text == "MARK=1"
+        assert _ECHO_LINE in sess.logs.text(channel="serial")
+
+
+def test_serial_session_wait_skips_full_echo_line(monkeypatch):
+    """§CORE-06/wait/echo-line/session：``run()`` 之后的 ``session.wait`` 同样跳过这一行。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+        port.echo = True
+        sess.run(_ECHO_CMD)
+        port.feed(b"MARK=1\r\n")
+        match = sess.wait("MARK=", timeout=1)
+        assert match.text == "MARK=1"
+
+
+def test_serial_wait_skips_prompt_prefixed_echo_line(monkeypatch):
+    """§CORE-06/wait/echo-line/prompt：行首有提示符、行尾是命令原文时整行跳过。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+        result = sess.run(_ECHO_CMD)
+        port.feed(b"root@board:~# " + _ECHO_LINE.encode() + b"\r\n")
+        port.feed(b"MARK=1\r\n")
+        match = result.wait("MARK=", timeout=1)
+        assert match.text == "MARK=1"
+
+
+def test_serial_wait_skips_echo_when_newline_appended(monkeypatch):
+    """§CORE-06/wait/echo-line/newline：构造参数 ``newline`` 追加的行尾不参与比较。"""
+    with open_stub_serial(monkeypatch, newline="\r") as (sess, port):
+        port.echo = True
+        result = sess.run("echo MARK=1")
+        port.feed(b"MARK=1\r\n")
+        match = result.wait("MARK=", timeout=1)
+        assert match.text == "MARK=1"
+
+
+def test_serial_wait_skip_echo_false_matches_echo_line(monkeypatch):
+    """§CORE-06/wait/echo-line/opt-out：``skip_echo=False`` 命中回显行本身。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+        port.echo = True
+        result = sess.run(_ECHO_CMD)
+        match = result.wait("MARK=", timeout=1, skip_echo=False)
+        assert match.text == _ECHO_LINE
+
+
+def test_serial_wait_keeps_line_that_continues_past_command(monkeypatch):
+    """§CORE-06/wait/echo-line/not-suffix：命令文字后面还有别的内容时，这一行照常匹配。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+        result = sess.run("reboot\r")
+        port.feed(b"reboot: Restarting system\r\n")
+        match = result.wait("reboot", timeout=1)
+        assert match.text == "reboot: Restarting system"
+
+
+def test_serial_wait_skips_echo_after_unrelated_line(monkeypatch):
+    """§CORE-06/wait/echo-line/leading：回显行前面的业务日志不占用这一次跳过。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+        result = sess.run(_ECHO_CMD)
+        port.feed(b"[sensor] timeout\r\n")
+        port.feed(_ECHO_LINE.encode() + b"\r\n")
+        port.feed(b"MARK=1\r\n")
+        match = result.wait("MARK=", timeout=1)
+        assert match.text == "MARK=1"
+
+
+def test_serial_wait_skips_only_the_first_echo_line(monkeypatch):
+    """§CORE-06/wait/echo-line/only-first：同一次写出只跳过第一条整行回显。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+        port.echo = True
+        result = sess.run(_ECHO_CMD)
+        port.feed(_ECHO_LINE.encode() + b"\r\n")
+        match = result.wait("MARK=", timeout=1)
+        serial_lines = [r for r in sess.logs.records() if r.stream == "serial"]
+        assert [r.message for r in serial_lines] == [_ECHO_LINE, _ECHO_LINE]
+        assert match.record is not None
+        assert match.record.sequence == serial_lines[1].sequence
+
+
+def test_serial_wait_partial_echo_line_still_matches(monkeypatch):
+    """§CORE-06/wait/echo-line/partial：只收到命令半行时，这一行仍参与匹配。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+        result = sess.run(_ECHO_CMD)
+        port.feed(b"echo MARK=")
+        match = result.wait("MARK=", timeout=1)
+        assert match.text == "echo MARK="
+
+
+def test_serial_wait_spliced_echo_line_still_matches(monkeypatch):
+    """§CORE-06/wait/echo-line/spliced：回显中途插入别的日志、行尾不再是命令原文时照常匹配。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+        result = sess.run(_ECHO_CMD)
+        port.feed(b"echo MARK=[sensor] timeout\r\n")
+        match = result.wait("MARK=", timeout=1)
+        assert "sensor" in match.text
+
+
+def test_serial_multiline_wait_omits_echo_line(monkeypatch):
+    """§CORE-06/wait/echo-line/multiline：多行拼接不包含被跳过的回显行。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+        port.echo = True
+        result = sess.run(_ECHO_CMD)
+        port.feed(b"MARK=1\r\n")
+        match = result.wait("MARK=", timeout=1, multiline=True)
+        assert "echo MARK=" not in match.text
+        assert "MARK=1" in match.text
+
+
+def test_serial_wait_without_echo_matches_result(monkeypatch):
+    """§CORE-06/wait/echo-line/no-echo：设备不回显时，结果行按原样匹配，不多等。"""
+    with open_stub_serial(monkeypatch) as (sess, port):
+        result = sess.run(_ECHO_CMD)
+        port.feed(b"MARK=1\r\n")
+        match = result.wait("MARK=", timeout=1)
+        assert match.text == "MARK=1"
 
 
 def test_wait_bytes_chain_starts_after_match(monkeypatch):

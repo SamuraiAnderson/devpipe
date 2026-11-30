@@ -111,6 +111,7 @@ session.wait(
     channel: str | None = None,     # "stdout" | "stderr" | "serial" | "system"
     since: LogCursor | None = None,
     multiline: bool = False,
+    skip_echo: bool = True,
 ) -> LogMatch
 ```
 
@@ -120,6 +121,12 @@ records with `\n` before searching (text only). `bytes` patterns search the raw
 serial RX ring buffer and are not split on newlines; passing `channel` /
 `multiline` / `since` alongside them raises `TypeError`. Timeout →
 `LogWaitTimeoutError`.
+
+On a serial session, text `wait` skips the first log line that ends with the
+command just written (`run(str)`); a prompt may sit in front of that command.
+The line stays in the log. `skip_echo=False` keeps it eligible. Bytes patterns
+are unchanged. A partial line, or a line that does not end with the command
+(`reboot: Restarting system`, or a log spliced into the echo), still matches.
 
 ```python
 session.push(source, target, *, overwrite=True, timeout=None) -> TransferResult
@@ -261,9 +268,10 @@ and named log groups.
 
 `ok -> bool` (exit code 0), `rc -> int` (alias for `returncode`),
 `raise_for_status() -> None`, and
-`wait(pattern, timeout=30, *, channel=None, multiline=False) -> LogMatch`, which
-searches from the cursor captured *before* the command ran, so output produced
-during execution is never missed.
+`wait(pattern, timeout=30, *, channel=None, multiline=False, skip_echo=True) -> LogMatch`,
+which searches from the cursor captured *before* the command ran, so output
+produced during execution is never missed. `skip_echo` is the serial whole-line
+rule described under `session.wait`.
 
 ### `TransferResult` (frozen)
 

@@ -106,6 +106,7 @@ class LogMatch:
         *,
         channel: str | None = None,
         multiline: bool = False,
+        skip_echo: bool = True,
     ) -> "LogMatch":
         """从本次命中之后继续等待（顺序 expect）。"""
         if self.session is None:
@@ -119,6 +120,7 @@ class LogMatch:
                 multiline=multiline,
                 command_result=self.command_result,
                 rx_since=self._rx_end,
+                skip_echo=skip_echo,
             )
         since: LogCursor | None = None
         if self.record is not None:
@@ -130,6 +132,7 @@ class LogMatch:
             since=since,
             multiline=multiline,
             command_result=self.command_result,
+            skip_echo=skip_echo,
         )
 
 
@@ -314,6 +317,7 @@ class LogBuffer:
         command_result: "CommandResult | None" = None,
         multiline: bool = False,
         session: "Session | None" = None,
+        skip_echo: bool = True,
     ) -> LogMatch:
         """阻塞等待模式匹配某条日志记录。
 
@@ -353,6 +357,7 @@ class LogBuffer:
                         patterns,
                         start_seq=start_seq,
                         allowed_streams=allowed_streams,
+                        skip_echo=skip_echo,
                     )
                 else:
                     hit = None
@@ -360,6 +365,8 @@ class LogBuffer:
                         if rec.sequence < scan_from_seq:
                             continue
                         if allowed_streams is not None and rec.stream not in allowed_streams:
+                            continue
+                        if skip_echo and rec.fields.get("wire_echo"):
                             continue
                         found = _match_text_patterns(patterns, rec.message)
                         if found is not None:
@@ -407,11 +414,13 @@ class LogBuffer:
         *,
         start_seq: int,
         allowed_streams: set[str] | None,
+        skip_echo: bool = False,
     ) -> tuple[Any, int, str, SessionLogRecord] | None:
         haystack, last = _haystack_and_last(
             self._records,
             start_seq=start_seq,
             allowed_streams=allowed_streams,
+            skip_echo=skip_echo,
         )
         if last is None:
             return None
@@ -427,6 +436,7 @@ def _haystack_and_last(
     *,
     start_seq: int,
     allowed_streams: set[str] | None,
+    skip_echo: bool = False,
 ) -> tuple[str, SessionLogRecord | None]:
     parts: list[str] = []
     last: SessionLogRecord | None = None
@@ -434,6 +444,8 @@ def _haystack_and_last(
         if rec.sequence < start_seq:
             continue
         if allowed_streams is not None and rec.stream not in allowed_streams:
+            continue
+        if skip_echo and rec.fields.get("wire_echo"):
             continue
         parts.append(rec.message)
         last = rec

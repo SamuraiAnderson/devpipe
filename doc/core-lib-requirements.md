@@ -228,6 +228,7 @@ rpm.wsl(distribution=None, user=None)
 - **原始 RX 与流式消费游标**：容量 1 MiB 的环形字节缓冲（不按行切）。会话内部维护流式消费游标，初始从会话起点（0）开始，独立 `wait()` 不漏开机初期到达的日志与原始字节，并在匹配后单调推进。
 - **文本日志里的 `\r`**：除 `\n` 外，单独的 `\r`（TFTP / 进度条用回车覆写当前行）也另起一条记录，避免 `\r` 开头的进度粘在上一条里。`\r\n` 仍算一行。空的纯 `\r` 片段不产生空记录。原始字节 `wait(b"...")` 不按行切。
 - **日志里哪一段是某条命令的回复，由调用方判断。** 串口上常有无关日志持续流入，库看不到提示符含义，也不能把「提示符之前的文本」定义成命令结果。调用方用 `run()` 写出、用 `wait(pattern)` 等待自己认得出的那一行。行结束符写在命令里，或通过构造参数 `newline` 追加。可抄的等待写法在 `examples/serial_session/shell_wait.py`，其中的模式不是库行为。
+- **整行回显**：`run(str)` 记下写出的命令文本（去掉末尾连续的 `\r` / `\n`）。此后第一条串口日志，去掉行尾空白后以这段文本结尾（行首可以是提示符），文本 `wait()` 默认整行跳过。规则见 CORE-06。
 
 ```python
 cursor = uart.logs.cursor()
@@ -370,11 +371,12 @@ class CommandResult:
         *,
         channel: str | None = None,
         multiline: bool = False,
+        skip_echo: bool = True,
     ) -> LogMatch:
         ...
 ```
 
-`CommandResult.wait()` 属于二级接口组 B，见下文。
+`CommandResult.wait()` 属于二级接口组 B，见下文。`skip_echo` 只影响串口文本等待，见 CORE-06。
 
 ---
 
@@ -759,6 +761,7 @@ def wait(
     channel: str | None = None,
     since: LogCursor | None = None,
     multiline: bool = False,
+    skip_echo: bool = True,
 ) -> LogMatch:
     ...
 ```
@@ -772,6 +775,13 @@ def wait(
 - `channel` 可限制文本日志来源：`"stdout"` / `"stderr"` / `"serial"` / `"system"`。不指定时匹配当前会话的所有数据日志。
 - `multiline=False`（默认）：对单条 `record.message` 匹配。
 - `multiline=True`：仅文本；把 `since` 之后的数据日志用 `\n` 拼接再搜。不自动加 `re.DOTALL` / `re.M`。`match.record` 为使 haystack 命中的最后一条；`match.text` 为 haystack。
+- **串口整行回显**：`run(str)` 记下写出的命令文本（去掉末尾连续的 `\r` / `\n`）。此后第一条串口日志，去掉行尾空白后以这段文本结尾（行首可以是提示符），文本 `wait()` 在 `skip_echo=True`（默认）时整行跳过。日志仍保留该行。同一次写出只跳过这一行，后面再出现同样结尾的行照常匹配。`run().wait()` 与随后的 `session.wait()` 都生效。`multiline=True` 拼接时也不包含被跳过的行。`skip_echo=False` 关闭。字节等待不跳过。下面两行仍参与匹配：只收到命令的半行；行尾不是这段命令文本（例如 `reboot: Restarting system`，或回显中间插入了别的日志）。
+
+```python
+uart.run("echo MARK=1\r").wait("MARK=")                 # 跳过回显行
+uart.run("echo MARK=1\r").wait("MARK=", skip_echo=False)  # 命中回显行
+```
+
 - **字节等待**（仅串口）：`wait(b"...")` / `wait(re.compile(rb"..."))` 搜索原始 RX 环形缓冲，**不按行切**（`0x0A` 只是普通字节）。`channel` / `multiline` / `since: LogCursor` 不适用；`CommandResult.wait(bytes)` 使用 run 前 RX 偏移。直接 `uart.wait(b"...")` 从调用当下的 RX 末端开始。非串口抛 `UnsupportedOperationError`。
 - 无 `fail_pattern`：把失败串放进 OR 列表，用 `match.index` 分支。
 

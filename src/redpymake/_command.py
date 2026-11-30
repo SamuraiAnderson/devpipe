@@ -64,6 +64,7 @@ class CommandResult:
         *,
         channel: str | None = None,
         multiline: bool = False,
+        skip_echo: bool = True,
     ) -> "LogMatch":
         """在本次 ``run()`` 之后（含执行期间）的日志 / RX 中等待模式匹配。
 
@@ -79,6 +80,7 @@ class CommandResult:
             multiline=multiline,
             command_result=self,
             rx_since=self._rx_cursor_before if is_bytes else None,
+            skip_echo=skip_echo,
         )
 
 

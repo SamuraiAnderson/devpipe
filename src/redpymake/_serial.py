@@ -64,6 +64,11 @@ def _consume_serial_text(buf: bytes, *, encoding: str) -> tuple[list[str], bytes
     return lines, buf
 
 
+def _serial_echo_text(payload: bytes, encoding: str) -> str:
+    """写出的命令文本，去掉末尾连续的 CR/LF，用来识别整行回显。"""
+    return payload.decode(encoding, errors="replace").rstrip("\r\n")
+
+
 def _flush_incomplete(buf: bytes, *, encoding: str) -> str | None:
     """空闲冲刷：无终止符的尾巴（提示符、半行进度）。行首 ``\\r`` 剥掉。"""
     if buf.startswith(b"\r"):
@@ -212,6 +217,8 @@ class SerialSession(Session):
             ) from exc
         self._newline = newline
         self._encoding = encoding
+        self._echo_lock = threading.Lock()
+        self._echo_expect: str | None = None
         self._cursor = _StreamCursor(self.session_id)
         self._reader = threading.Thread(
             target=self._reader_loop, name=f"serial-reader-{port}", daemon=True
@@ -227,12 +234,27 @@ class SerialSession(Session):
     def _rx_cursor(self) -> int | None:
         return self._rx.cursor()
 
+    def _arm_echo_line(self, text: str) -> None:
+        with self._echo_lock:
+            self._echo_expect = text or None
+
+    def _take_echo_mark(self, text: str) -> dict[str, bool] | None:
+        """第一条以命令原文结尾的整行记为回显，随后清除期待。"""
+        stripped = text.rstrip()
+        with self._echo_lock:
+            expect = self._echo_expect
+            if expect and stripped.endswith(expect):
+                self._echo_expect = None
+                return {"wire_echo": True}
+        return None
+
     def _emit_serial_line(self, text: str) -> None:
         self._log_buffer.append(
             event="command_output",
             level="INFO",
             stream="serial",
             message=text,
+            fields=self._take_echo_mark(text),
         )
 
     def _reader_loop(self) -> None:
@@ -341,6 +363,7 @@ class SerialSession(Session):
         command_result: CommandResult | None = None,
         multiline: bool = False,
         rx_since: int | None = None,
+        skip_echo: bool = True,
     ) -> LogMatch:
         self._check_alive()
         root = getattr(self, "root", self)
@@ -360,6 +383,7 @@ class SerialSession(Session):
                 command_result=command_result,
                 multiline=multiline,
                 rx_since=start_off,
+                skip_echo=skip_echo,
             )
             if cursor is not None and match._rx_end is not None:
                 cursor.advance_rx(match._rx_end)
@@ -373,6 +397,7 @@ class SerialSession(Session):
                 command_result=command_result,
                 multiline=multiline,
                 rx_since=rx_since,
+                skip_echo=skip_echo,
             )
             return match
 
@@ -397,11 +422,15 @@ class SerialSession(Session):
             )
         if len(argv) == 1 and isinstance(argv[0], bytes):
             payload = argv[0]
+            echo_text = ""
         else:
             if not all(isinstance(a, str) for a in argv):
                 raise TypeError("serial text run() requires str arguments")
             line = argv[0] if shell else " ".join(argv)  # type: ignore[arg-type]
             payload = line.encode(encoding) + self._newline.encode(encoding)
+            echo_text = _serial_echo_text(payload, encoding)
+        # 写出前登记，回显在 write() 期间到达也能标上。
+        self._arm_echo_line(echo_text)
         cursor_before = self._log_buffer.cursor()
         rx_before = self._rx_cursor()
         self._cursor.advance_to_command(rx_before, cursor_before.sequence)
@@ -419,8 +448,10 @@ class SerialSession(Session):
                         offset += count
                     self._port.flush()
         except RedPyMakeError:
+            self._arm_echo_line("")
             raise
         except Exception as exc:
+            self._arm_echo_line("")
             raise SessionConnectionError(
                 f"serial write failed: {exc}", session=self, cause=exc
             ) from exc

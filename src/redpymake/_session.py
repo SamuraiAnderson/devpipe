@@ -469,6 +469,7 @@ class Session(ABC):
         command_result: CommandResult | None = None,
         multiline: bool = False,
         rx_since: int | None = None,
+        skip_echo: bool = True,
     ) -> LogMatch:
         self._check_alive()
         _pats, is_bytes = normalize_wait_patterns(pattern)
@@ -493,6 +494,7 @@ class Session(ABC):
             command_result=command_result,
             multiline=multiline,
             session=self,
+            skip_echo=skip_echo,
         )
         if match.record is not None:
             self._advance_wait_origin(match.record.sequence + 1)
